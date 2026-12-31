@@ -740,6 +740,35 @@ docker_defconfig() {
 	ok "applied Docker defconfig options"
 }
 
+# ======================================================= Repo custom patches
+
+# ENABLE_CUSTOM_PATCHES=true applies the checked-in patches/*.patch queue,
+# strips "-dirty" from scripts/setlocalversion and runs patches/custom.sh
+# (which may use the helpers from lib.sh and the exported build config).
+repo_custom_patches_apply() {
+	group "Applying repository custom patches"
+	local p
+	while IFS= read -r p; do
+		[ -f "$p" ] || continue
+		( cd "$KERNEL_DIR" && apply_patch "$p" 1 ) \
+			|| warn "custom patch $(basename "$p") did not apply cleanly; continuing"
+	done < <(find "${REPO_ROOT}/patches" -maxdepth 1 -type f -name '*.patch' 2>/dev/null | sort)
+
+	if [ -f "${KERNEL_DIR}/scripts/setlocalversion" ]; then
+		sed_i 's/-dirty//g' "${KERNEL_DIR}/scripts/setlocalversion"
+	fi
+
+	if [ -f "${REPO_ROOT}/patches/custom.sh" ]; then
+		info "running patches/custom.sh"
+		(
+			cd "$KERNEL_DIR" || exit 1
+			# shellcheck source=/dev/null
+			. "${REPO_ROOT}/patches/custom.sh"
+		) || die "patches/custom.sh failed"
+	fi
+	endgroup
+}
+
 # =============================================================== Droidspaces
 
 # droidspaces_patch_dir KVER -- map a kernel version onto the patch directory
@@ -979,6 +1008,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 		hooks)        hooks_patch_apply ;;
 		bbg)              bbg_apply ;;
 		container_cgroup) container_cgroup_patch_apply ;;
+		repo_custom)      repo_custom_patches_apply ;;
 		droidspaces)      droidspaces_apply ;;
 		custom_pre)       custom_patches_apply pre ;;
 		custom_post)      custom_patches_apply post ;;
@@ -1007,7 +1037,8 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 			   is_true "${ENABLE_CONTAINER_CGROUP_PATCH:-true}"; then
 				container_cgroup_patch_apply
 			fi
-			if is_true "${ENABLE_DROIDSPACES:-false}"; then droidspaces_apply; fi
+			if is_true "${ENABLE_CUSTOM_PATCHES:-false}"; then repo_custom_patches_apply; fi
+			if is_true "${ENABLE_DROIDSPACES:-false}";    then droidspaces_apply;        fi
 
 			custom_patches_apply post
 			;;

@@ -70,6 +70,8 @@ declare -A DEFAULTS=(
 	[BBG_REF]="main"
 	[CUSTOM_PATCH_DIR]=""
 	[CUSTOM_PATCH_URLS]=""
+	# Checked-in patches/*.patch + patches/custom.sh (this repository's own queue)
+	[ENABLE_CUSTOM_PATCHES]="false"
 
 	# Droidspaces kernel support (patches + defconfig from the pinned release)
 	[ENABLE_DROIDSPACES]="false"
