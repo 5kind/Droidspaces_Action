@@ -57,6 +57,10 @@ prepare_defconfig() {
 		docker_defconfig "$DEFCONFIG_PATH"
 	fi
 
+	if is_true "${ENABLE_DROIDSPACES:-false}"; then
+		droidspaces_defconfig "$DEFCONFIG_PATH"
+	fi
+
 	if is_true "${ENABLE_BBR:-false}"; then
 		kconf_set_many "$DEFCONFIG_PATH" \
 			CONFIG_TCP_CONG_ADVANCED=y CONFIG_TCP_CONG_BBR=y CONFIG_DEFAULT_BBR=y

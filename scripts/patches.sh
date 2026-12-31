@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Kernel source patching: SUSFS, path_umount backport, hide_stuff, manual hooks,
-# Baseband-guard, LXC & Docker cgroup compatibility, and custom patch queues.
+# Baseband-guard, LXC & Docker cgroup compatibility, Droidspaces kernel
+# support, and custom patch queues.
 #
 # Everything here is idempotent and version-aware. Each step is skipped with a
 # clear message when it is unnecessary (feature already present) rather than
@@ -739,6 +740,156 @@ docker_defconfig() {
 	ok "applied Docker defconfig options"
 }
 
+# =============================================================== Droidspaces
+
+# droidspaces_patch_dir KVER -- map a kernel version onto the patch directory
+# shipped by Droidspaces-OSS (Documentation/resources/kernel-patches).
+droidspaces_patch_dir() {
+	local kver=$1
+	if ver_ge "$kver" "6.12"; then
+		echo "GKI/kernel-6.12"
+	elif ver_ge "$kver" "5.4"; then
+		echo "GKI/below-kernel-6.12"
+	elif ver_ge "$kver" "3.10"; then
+		echo "non-GKI"
+	else
+		return 1
+	fi
+}
+
+# Droidspaces patches are applied best-effort: a patch that no longer matches
+# the tree is surfaced as a warning so the build log shows it, but does not
+# abort the build (same behaviour as the original 5kind implementation).
+_droidspaces_patch() {
+	local patch=$1 rc=0
+	try_kernel_patch "$patch" || rc=$?
+	if [ "$rc" -eq 1 ]; then
+		warn "Droidspaces patch $(basename "$patch") did not apply cleanly; continuing"
+	fi
+}
+
+droidspaces_apply() {
+	local repo=${DROIDSPACES_REPO:-https://github.com/ravindu644/Droidspaces-OSS.git}
+	local ref=${DROIDSPACES_BRANCH:-v8.0.0}
+	local root=${DROIDSPACES_PATCHES_ROOT:-Documentation/resources/kernel-patches}
+	local kver patch_dir
+
+	kver=$(kernel_version "$KERNEL_DIR") || die "cannot read kernel version from ${KERNEL_DIR}/Makefile"
+	patch_dir=$(droidspaces_patch_dir "$kver") \
+		|| die "Droidspaces supports Linux 3.10 and newer; detected ${kver}"
+
+	group "Applying Droidspaces ${ref} (kernel ${kver})"
+
+	ref_exists "$repo" "$ref" \
+		|| die "Droidspaces ref '${ref}' does not exist in ${repo}"
+	local dir="${WORKSPACE}/Droidspaces"
+	git_clone_ref "$repo" "$ref" "$dir"
+
+	local patch_root="${dir}/${root}/${patch_dir}"
+	[ -d "$patch_root" ] || die "Droidspaces patch directory not found: ${patch_root}"
+
+	local p
+	case "$patch_dir" in
+		GKI/below-kernel-6.12)
+			# kABI padding for SYSVIPC; the 6_7_8 variant is the upstream
+			# recommendation, alternatives use different padding slots.
+			p="${patch_root}/${SYSVIPC_KABI_PATCH:-001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch}"
+			[ -f "$p" ] || die "Droidspaces kABI patch not found: ${p}
+       Available: $(find "$patch_root" -maxdepth 1 -type f -name '*.patch' -exec basename {} \; | sort | tr '\n' ' ')"
+			_droidspaces_patch "$p"
+			# 5.10 and older also shift POSIX_MQUEUE; pad it too.
+			if ! ver_ge "$kver" "5.15"; then
+				_droidspaces_patch "${patch_root}/002.5.10_or_lower_use_android_abi_padding_for_posix_mqueue.patch"
+			fi
+			;;
+		*)
+			while IFS= read -r p; do
+				[ -f "$p" ] || continue
+				_droidspaces_patch "$p"
+			done < <(find "$patch_root" -maxdepth 1 -type f -name '*.patch' | sort)
+			;;
+	esac
+
+	export_env DROIDSPACES_VERSION "$ref"
+	export_env DROIDSPACES_PATCH_DIR "$patch_dir"
+	ok "Droidspaces ${ref} applied (${patch_dir})"
+	summary "| Droidspaces | \`${ref}\` (\`${patch_dir}\`) |"
+	endgroup
+}
+
+# Defconfig options come straight from the pinned Droidspaces release's
+# Documentation/Kernel-Configuration.md. GKI trees only get the kABI-safe set;
+# the non-GKI block is applied to 4.19 and older trees.
+droidspaces_defconfig() {
+	local defconfig=$1 kver patch_dir
+	kver=$(kernel_version "$KERNEL_DIR") || die "cannot read kernel version"
+	patch_dir=$(droidspaces_patch_dir "$kver") \
+		|| die "Droidspaces supports Linux 3.10 and newer; detected ${kver}"
+
+	if [ "$patch_dir" = "non-GKI" ]; then
+		kconf_set_many "$defconfig" \
+			CONFIG_SYSCTL=y \
+			CONFIG_SYSVIPC=y CONFIG_POSIX_MQUEUE=y \
+			CONFIG_NAMESPACES=y CONFIG_PID_NS=y CONFIG_UTS_NS=y CONFIG_IPC_NS=y \
+			CONFIG_SECCOMP=y CONFIG_SECCOMP_FILTER=y \
+			CONFIG_CGROUPS=y CONFIG_CGROUP_DEVICE=y CONFIG_CGROUP_SCHED=y \
+			CONFIG_FAIR_GROUP_SCHED=y CONFIG_CGROUP_FREEZER=y CONFIG_CGROUP_NET_PRIO=y \
+			CONFIG_MEMCG=y CONFIG_MEMCG_SWAP=y CONFIG_CFS_BANDWIDTH=y \
+			CONFIG_CGROUP_PIDS=y CONFIG_CPUSETS=y CONFIG_CGROUP_CPUACCT=y \
+			CONFIG_DEVTMPFS=y \
+			CONFIG_OVERLAY_FS=y \
+			CONFIG_TMPFS_POSIX_ACL=y CONFIG_TMPFS_XATTR=y \
+			CONFIG_FW_LOADER=y CONFIG_FW_LOADER_USER_HELPER=y CONFIG_FW_LOADER_COMPRESS=y \
+			CONFIG_NET_NS=y CONFIG_VETH=y CONFIG_BRIDGE=y \
+			CONFIG_NETFILTER=y CONFIG_BRIDGE_NETFILTER=y CONFIG_NETFILTER_ADVANCED=y \
+			CONFIG_NF_CONNTRACK=y CONFIG_IP_NF_IPTABLES=y CONFIG_IP_NF_FILTER=y \
+			CONFIG_NF_NAT=y CONFIG_NF_TABLES=y \
+			CONFIG_IP_NF_TARGET_MASQUERADE=y CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y \
+			CONFIG_NETFILTER_XT_TARGET_TCPMSS=y CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y \
+			CONFIG_NF_CONNTRACK_NETLINK=y CONFIG_NF_NAT_REDIRECT=y \
+			CONFIG_IP_ADVANCED_ROUTER=y CONFIG_IP_MULTIPLE_TABLES=y \
+			CONFIG_NF_CONNTRACK_IPV4=y CONFIG_NF_NAT_IPV4=y CONFIG_IP_NF_NAT=y \
+			CONFIG_IPV6=y CONFIG_IPV6_MULTIPLE_TABLES=y \
+			CONFIG_IP6_NF_IPTABLES=y CONFIG_IP6_NF_FILTER=y CONFIG_IP6_NF_MANGLE=y \
+			CONFIG_IP6_NF_NAT=y CONFIG_IP6_NF_TARGET_MASQUERADE=y \
+			CONFIG_NF_CONNTRACK_IPV6=y CONFIG_NF_NAT_IPV6=y \
+			CONFIG_MACVLAN=y \
+			CONFIG_ANDROID_PARANOID_NETWORK=n \
+			CONFIG_USER_NS=y \
+			CONFIG_NETFILTER_XT_MATCH_COMMENT=y CONFIG_NETFILTER_XT_MATCH_STATE=y \
+			CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y \
+			CONFIG_NETFILTER_XT_MATCH_HL=y \
+			CONFIG_IP_NF_TARGET_REJECT=y CONFIG_IP6_NF_TARGET_REJECT=y \
+			CONFIG_NETFILTER_XT_TARGET_LOG=y CONFIG_IP_NF_TARGET_ULOG=y \
+			CONFIG_NETFILTER_XT_MATCH_RECENT=y CONFIG_NETFILTER_XT_MATCH_LIMIT=y \
+			CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y CONFIG_NETFILTER_XT_MATCH_OWNER=y \
+			CONFIG_NETFILTER_XT_MATCH_PKTTYPE=y CONFIG_NETFILTER_XT_MATCH_MARK=y \
+			CONFIG_NETFILTER_XT_TARGET_MARK=y \
+			CONFIG_IP_SET=y CONFIG_IP_SET_HASH_IP=y CONFIG_IP_SET_HASH_NET=y \
+			CONFIG_NETFILTER_XT_SET=y \
+			CONFIG_NETFILTER_NETLINK_QUEUE=y CONFIG_NETFILTER_NETLINK_LOG=y \
+			CONFIG_NETFILTER_XT_TARGET_NFLOG=y
+	else
+		# GKI: only the kABI-safe options from the guide. CFS_BANDWIDTH,
+		# CGROUP_PIDS and friends resize shared structures and must stay off
+		# unless every vendor module is rebuilt from source.
+		kconf_set_many "$defconfig" \
+			CONFIG_SYSVIPC=y CONFIG_POSIX_MQUEUE=y \
+			CONFIG_IPC_NS=y CONFIG_PID_NS=y \
+			CONFIG_DEVTMPFS=y \
+			CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y \
+			CONFIG_USER_NS=y \
+			CONFIG_IP6_NF_NAT=y CONFIG_IP6_NF_TARGET_MASQUERADE=y \
+			CONFIG_MACVLAN=y \
+			CONFIG_IP_NF_TARGET_REJECT=y CONFIG_IP6_NF_TARGET_REJECT=y \
+			CONFIG_NETFILTER_XT_TARGET_LOG=y CONFIG_NETFILTER_XT_MATCH_RECENT=y \
+			CONFIG_IP_SET=y CONFIG_IP_SET_HASH_IP=y CONFIG_IP_SET_HASH_NET=y \
+			CONFIG_NETFILTER_XT_SET=y \
+			CONFIG_TMPFS_POSIX_ACL=y CONFIG_TMPFS_XATTR=y
+	fi
+	ok "applied Droidspaces ${patch_dir} defconfig options (kernel ${kver})"
+}
+
 # ============================================================= Custom patches
 
 _apply_patch_dir() {
@@ -828,6 +979,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 		hooks)        hooks_patch_apply ;;
 		bbg)              bbg_apply ;;
 		container_cgroup) container_cgroup_patch_apply ;;
+		droidspaces)      droidspaces_apply ;;
 		custom_pre)       custom_patches_apply pre ;;
 		custom_post)      custom_patches_apply post ;;
 		kpm)              kpm_patch_image "$2" ;;
@@ -855,6 +1007,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 			   is_true "${ENABLE_CONTAINER_CGROUP_PATCH:-true}"; then
 				container_cgroup_patch_apply
 			fi
+			if is_true "${ENABLE_DROIDSPACES:-false}"; then droidspaces_apply; fi
 
 			custom_patches_apply post
 			;;

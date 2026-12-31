@@ -71,6 +71,13 @@ declare -A DEFAULTS=(
 	[CUSTOM_PATCH_DIR]=""
 	[CUSTOM_PATCH_URLS]=""
 
+	# Droidspaces kernel support (patches + defconfig from the pinned release)
+	[ENABLE_DROIDSPACES]="false"
+	[DROIDSPACES_REPO]="https://github.com/ravindu644/Droidspaces-OSS.git"
+	[DROIDSPACES_BRANCH]="v8.0.0"
+	[DROIDSPACES_PATCHES_ROOT]="Documentation/resources/kernel-patches"
+	[SYSVIPC_KABI_PATCH]="001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
+
 	# Container & Kernel Features
 	[ENABLE_LXC]="false"
 	[ENABLE_DOCKER]="false"
@@ -357,6 +364,15 @@ validate() {
 
 	if is_true "${CFG[USE_CUSTOM_ANYKERNEL3]}" && [ -z "${CFG[CUSTOM_ANYKERNEL3_SOURCE]}" ]; then
 		_err "USE_CUSTOM_ANYKERNEL3=true requires CUSTOM_ANYKERNEL3_SOURCE"
+	fi
+
+	if is_true "${CFG[ENABLE_DROIDSPACES]}"; then
+		[ -n "${CFG[DROIDSPACES_REPO]}" ] ||
+			_err "ENABLE_DROIDSPACES=true requires DROIDSPACES_REPO"
+		[ -n "${CFG[DROIDSPACES_BRANCH]}" ] ||
+			_err "ENABLE_DROIDSPACES=true requires DROIDSPACES_BRANCH"
+		[ -n "${CFG[DROIDSPACES_PATCHES_ROOT]}" ] ||
+			_err "ENABLE_DROIDSPACES=true requires DROIDSPACES_PATCHES_ROOT"
 	fi
 
 	[ "$errors" -eq 0 ] || die "${errors} configuration error(s); fix ${CONFIG_FILE} or the workflow inputs"
