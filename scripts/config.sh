@@ -96,6 +96,11 @@ declare -A DEFAULTS=(
 	[EXTRA_DEFCONFIG]=""
 
 	# Packaging
+	# Embed the unpatched defconfig as /proc/config.gz (IKCONFIG) so Android's
+	# VINTF kernel-config check sees the stock option set.
+	[ENABLE_STOCKCONFIG]="false"
+	[STOCKCONFIG_FLAGS]="-vts _stock"
+	[STOCKCONFIG_MAKEFILE]="kernel/Makefile"
 	[USE_CUSTOM_ANYKERNEL3]="false"
 	[CUSTOM_ANYKERNEL3_SOURCE]=""
 	[CUSTOM_ANYKERNEL3_BRANCH]=""
@@ -375,6 +380,13 @@ validate() {
 			_err "ENABLE_DROIDSPACES=true requires DROIDSPACES_BRANCH"
 		[ -n "${CFG[DROIDSPACES_PATCHES_ROOT]}" ] ||
 			_err "ENABLE_DROIDSPACES=true requires DROIDSPACES_PATCHES_ROOT"
+	fi
+
+	if is_true "${CFG[ENABLE_STOCKCONFIG]}"; then
+		[ -n "${CFG[STOCKCONFIG_FLAGS]}" ] ||
+			_err "ENABLE_STOCKCONFIG=true requires STOCKCONFIG_FLAGS"
+		[ -n "${CFG[STOCKCONFIG_MAKEFILE]}" ] ||
+			_err "ENABLE_STOCKCONFIG=true requires STOCKCONFIG_MAKEFILE"
 	fi
 
 	[ "$errors" -eq 0 ] || die "${errors} configuration error(s); fix ${CONFIG_FILE} or the workflow inputs"

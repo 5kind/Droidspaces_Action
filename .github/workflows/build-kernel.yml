@@ -278,6 +278,14 @@ jobs:
           name: boot${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
           path: kernel_workspace/boot.img
 
+      - name: Upload real kernel config
+        if: env.DRY_RUN != 'true' && env.ENABLE_STOCKCONFIG == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: config${{ env.LOCALVERSION }}${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+          path: kernel_workspace/android-kernel/out/.config
+          include-hidden-files: true
+
       - name: Upload build metadata
         if: env.DRY_RUN != 'true'
         uses: actions/upload-artifact@v4
@@ -332,6 +340,11 @@ jobs:
           done
           for f in artifacts/*/Image* artifacts/*/zImage* artifacts/*/bzImage artifacts/*/vmlinux artifacts/*/boot.img artifacts/*/dtbo.img artifacts/meta-*/SHA256SUMS artifacts/meta-*/build-manifest.json artifacts/meta-*/defconfig.diff; do
             [ -f "$f" ] && cp "$f" release/
+          done
+          for f in artifacts/*/.config; do
+            [ -f "$f" ] || continue
+            gzip -c "$f" > release/config.gz
+            break
           done
           ls -la release/
 

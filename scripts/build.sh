@@ -268,6 +268,60 @@ for tok in shlex.split(sys.argv[1]):
 	fi
 }
 
+# ------------------------------------------------------------- stock config ---
+
+# ENABLE_STOCKCONFIG=true makes /proc/config.gz (IKCONFIG) carry the unpatched
+# defconfig instead of the real build .config, so Android's VINTF kernel-config
+# check sees the stock option set. The kernel's config_data target is pointed
+# at that stock defconfig; the actual build still uses KERNEL_CONFIG.
+prepare_stock_config() {
+	local base_cc=$1
+	is_true "${ENABLE_STOCKCONFIG:-false}" || return 0
+
+	group "Preparing stock kernel config (IKCONFIG)"
+	local makefile=${STOCKCONFIG_MAKEFILE:-kernel/Makefile}
+	local flag found=false stockconfig kernel_stockconfig
+
+	local -a flags=()
+	read -ra flags <<< "${STOCKCONFIG_FLAGS:--vts _stock}"
+	[ "${#flags[@]}" -gt 0 ] || flags=("_stock")
+
+	for flag in "${flags[@]}"; do
+		stockconfig="${DEVICE}${flag}_defconfig"
+		kernel_stockconfig="arch/${ARCH}/configs/${stockconfig}"
+		if [ -f "${KERNEL_DIR}/${kernel_stockconfig}" ]; then
+			info "found stock defconfig in kernel tree: ${stockconfig}; reusing it"
+			found=true
+			break
+		fi
+	done
+
+	if ! $found; then
+		# Generate a fully resolved defconfig from the pristine tree (git HEAD)
+		# so later patches to the in-tree defconfig do not leak into it.
+		local source_defconfig="arch/${ARCH}/configs/${KERNEL_CONFIG}"
+		git -C "$KERNEL_DIR" show "HEAD:${source_defconfig}" >"${KERNEL_DIR}/${kernel_stockconfig}" \
+			|| die "failed to export stock defconfig from HEAD:${source_defconfig}"
+		info "make -j$(cpu_count) CC=${base_cc} ${MAKE_ARGS[*]} ${stockconfig}"
+		make -j"$(cpu_count)" CC="$base_cc" "${MAKE_ARGS[@]}" "$stockconfig" \
+			|| die "stockconfig generation failed"
+		mv -f "${OUT}/.config" "${KERNEL_DIR}/${kernel_stockconfig}" \
+			|| die "failed to store generated stock defconfig ${kernel_stockconfig}"
+	fi
+
+	[ -f "${KERNEL_DIR}/${makefile}" ] || die "STOCKCONFIG_MAKEFILE not found: ${makefile}"
+	local sed_expr='s|^\(\$(obj)/config_data:\) \$(KCONFIG_CONFIG) FORCE|\1 '"${kernel_stockconfig}"' FORCE|'
+	sed_i "$sed_expr" "${KERNEL_DIR}/${makefile}"
+	if grep -qF "${kernel_stockconfig} FORCE" "${KERNEL_DIR}/${makefile}"; then
+		ok "stock config: /proc/config.gz will embed ${kernel_stockconfig}"
+		export_env STOCKCONFIG_FILE "$kernel_stockconfig"
+		summary "| Stock config | \`${kernel_stockconfig}\` |"
+	else
+		warn "could not point \$(obj)/config_data at ${kernel_stockconfig} in ${makefile}; /proc/config.gz will keep the real .config"
+	fi
+	endgroup
+}
+
 build_kernel() {
 	group "Building kernel"
 	[ -n "${CLANG_PATH:-}" ] && export PATH="${CLANG_PATH}:${PATH}"
@@ -304,6 +358,8 @@ build_kernel() {
 		ccache -z >/dev/null 2>&1 || true
 		info "ccache enabled (dir: ${CCACHE_DIR})"
 	fi
+
+	prepare_stock_config "$base_cc"
 
 	local jobs
 	: "${KERNEL_CONFIG:?KERNEL_CONFIG must be set}"
